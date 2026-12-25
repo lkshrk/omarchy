@@ -88,7 +88,15 @@ if [[ -f $target/manifest.json ]]; then
   cloned_from=$(jq -r '.omarchy.clonedFrom // empty' "$target/manifest.json")
 fi
 
-if [[ -L $target ]]; then
+# A plugin from a multi-plugin repo links into a checkout it may share with others.
+checkout=""
+if [[ -L $target && $(readlink "$target") =~ ^(\.repos/[A-Za-z0-9_-]+)/ ]]; then
+  checkout="${BASH_REMATCH[1]}"
+fi
+
+if [[ -n $checkout ]]; then
+  confirm "$(omarchy-i18n plugin.confirmDelete "$id")" || fail "aborted"
+elif [[ -L $target ]]; then
   confirm "$(omarchy-i18n plugin.confirmUnlink "$id" "$(readlink "$target")")" || fail "aborted"
 elif [[ -d $target/.git ]]; then
   confirm "$(omarchy-i18n plugin.confirmDelete "$id")" || fail "aborted"
@@ -100,7 +108,13 @@ if [[ $was_enabled == "true" ]]; then
   omarchy-shell shell setPluginEnabled "$id" false >/dev/null
 fi
 
-if [[ -L $target ]]; then
+if [[ -n $checkout ]]; then
+  rm -f "$target"
+  if [[ -z $(find "$PLUGINS_DIR" -mindepth 1 -maxdepth 1 -type l -lname "$checkout/*" -print -quit) ]]; then
+    rm -rf "${PLUGINS_DIR:?}/${checkout:?}"
+  fi
+  echo "Removed $id."
+elif [[ -L $target ]]; then
   rm -f "$target"
   echo "Unlinked $id."
 elif [[ -d $target/.git ]]; then

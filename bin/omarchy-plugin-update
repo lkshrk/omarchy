@@ -36,9 +36,43 @@ valid_plugin_id() {
   [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 != *..* ]]
 }
 
+# The installed plugins that link into a multi-plugin repo's shared checkout.
+linked_plugins() {
+  find "$PLUGINS_DIR" -mindepth 1 -maxdepth 1 -type l -lname "$1/*" -printf '%f\n' | sort
+}
+
+validate_checkout() {
+  local checkout="$1"
+  local root plugin path
+
+  if [[ $checkout != .repos/* ]]; then
+    omarchy-plugin-validate "$PLUGINS_DIR/$checkout"
+    return
+  fi
+
+  root=$(realpath "$PLUGINS_DIR/$checkout")
+  while IFS= read -r plugin; do
+    path=$(realpath -e "$PLUGINS_DIR/$plugin" 2>/dev/null) || path=""
+    if [[ $path != "$root"/* ]]; then
+      echo "omarchy-plugin-update: the repo no longer has '$plugin' in the same folder" >&2
+      return 1
+    fi
+    omarchy-plugin-validate "$path" || return 1
+    if [[ $(jq -r '.id' "$path/manifest.json") != "$plugin" ]]; then
+      echo "omarchy-plugin-update: '$plugin' changed its id" >&2
+      return 1
+    fi
+  done < <(linked_plugins "$checkout")
+}
+
 update_one() {
-  local id="$1"
-  local dir="$PLUGINS_DIR/$id"
+  local checkout="$1"
+  local dir="$PLUGINS_DIR/$checkout"
+  local id="$checkout"
+
+  if [[ $checkout == .repos/* ]]; then
+    id=$(linked_plugins "$checkout" | paste -sd ' ')
+  fi
 
   if ! git -C "$dir" fetch --quiet origin HEAD; then
     echo "omarchy-plugin-update: fetch failed for '$id'" >&2
@@ -69,7 +103,7 @@ update_one() {
     return 1
   fi
 
-  if ! omarchy-plugin-validate "$dir"; then
+  if ! validate_checkout "$checkout"; then
     git -C "$dir" reset --hard ORIG_HEAD >/dev/null
     echo "omarchy-plugin-update: update of '$id' failed validation; rolled back" >&2
     return 1
@@ -108,13 +142,22 @@ targets=()
 if [[ -n $id ]]; then
   valid_plugin_id "$id" || fail "invalid plugin id '$id'"
   [[ -d $PLUGINS_DIR/$id ]] || fail "plugin '$id' is not installed"
-  [[ -d $PLUGINS_DIR/$id/.git ]] ||
-    fail "plugin '$id' is not a git checkout, so there is nothing to pull from"
-  targets=("$id")
+  if [[ -L $PLUGINS_DIR/$id && $(readlink "$PLUGINS_DIR/$id") =~ ^(\.repos/[A-Za-z0-9_-]+)/ ]]; then
+    targets=("${BASH_REMATCH[1]}")
+  else
+    [[ -d $PLUGINS_DIR/$id/.git ]] ||
+      fail "plugin '$id' is not a git checkout, so there is nothing to pull from"
+    targets=("$id")
+  fi
 else
   for dir in "$PLUGINS_DIR"/*/; do
     [[ -d $dir/.git ]] || continue
     targets+=("$(basename "$dir")")
+  done
+  for dir in "$PLUGINS_DIR"/.repos/*/; do
+    checkout=".repos/$(basename "$dir")"
+    [[ -d $dir/.git && -n $(linked_plugins "$checkout") ]] || continue
+    targets+=("$checkout")
   done
   if (( ${#targets[@]} == 0 )); then
     echo "No git-managed plugins installed."

@@ -74,6 +74,14 @@ omarchy plugin update                # fetches, shows a diff, fast-forwards
 omarchy plugin remove acme.weather
 ```
 
+A repo can also hold several plugins. It then has no `manifest.json` at its root, but a `plugins.json` naming the folder of each one, and every folder has its usual `manifest.json`:
+
+```json
+{ "schemaVersion": 1, "plugins": ["plugins/clock", "plugins/weather"] }
+```
+
+`omarchy plugin add <url>` asks which plugin to add; `--plugin acme.weather` names it, and is required without a terminal or with `--yes`. The repo is cloned once into `~/.config/omarchy/plugins/.repos/`, a hidden folder the shell neither scans nor watches, and each added plugin is a symlink into it. Plugins from one repo therefore update together: if any installed one fails validation, all of them roll back. Plugins the repo adds later are never installed on their own, and removing the last one deletes the clone.
+
 **Setup › Plugins** offers Enable, Disable, Add, Clone, and Remove. Enable and
 Disable include built-ins as well as installed plugins. Clone is limited to
 built-ins, while Remove is limited to installed plugins since a built-in has

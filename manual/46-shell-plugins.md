@@ -110,6 +110,6 @@ Enabled state lives in `~/.config/omarchy/shell.json`. A third-party plugin is e
 
 ## Sharing yours with the world
 
-Once you've made something you like, put it in a public git repo. That's the whole distribution mechanism: anyone can then run `omarchy plugin add` against your URL and have it running in seconds.
+Once you've made something you like, put it in a public git repo. Several small plugins can share one: give each its own folder and list the folders in a `plugins.json` at the root, like `{ "schemaVersion": 1, "plugins": ["plugins/clock", "plugins/weather"] }`. People then pick one when they add your URL, or name it with `--plugin`. That's the whole distribution mechanism: anyone can then run `omarchy plugin add` against your URL and have it running in seconds.
 
 To help people actually find it, list it at [plugins.omarchy.org](https://plugins.omarchy.org). It's also the first place to look when you're wondering whether someone has already built the widget you're about to write. Browse it before you start!

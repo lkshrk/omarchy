@@ -2,8 +2,8 @@
 
 # omarchy:summary=Add a shell plugin from git
 # omarchy:group=plugin
-# omarchy:args=[git-url] [--enable] [placement] [--yes]
-# omarchy:examples=omarchy plugin add https://github.com/acme/omarchy-weather.git --enable | omarchy plugin add https://github.com/acme/omarchy-weather.git --section tray --yes
+# omarchy:args=[git-url] [--plugin <id>] [--enable] [placement] [--yes]
+# omarchy:examples=omarchy plugin add https://github.com/acme/omarchy-weather.git --enable | omarchy plugin add https://github.com/acme/omarchy-weather.git --section tray --yes | omarchy plugin add https://github.com/acme/omarchy-plugins.git --plugin acme.weather
 # omarchy:alias=omarchy plugin install
 
 set -euo pipefail
@@ -60,7 +60,49 @@ plugin_id_manifest() {
   '
 }
 
+# Drops the staged clone, then fails.
+discard() {
+  rm -rf "$stage"
+  fail "$1"
+}
+
+# Prints "<id> <folder>" for each plugin in plugins.json, refusing folders that resolve outside the repo.
+collection_plugins() {
+  local repo folder path plugin_id
+  repo=$(realpath "$1")
+
+  jq -e '
+    .schemaVersion == 1 and (.plugins | type == "array" and length > 0
+      and all(.[]; type == "string" and (contains("\n") | not)))
+  ' "$repo/plugins.json" >/dev/null 2>&1 ||
+    fail "plugins.json needs schemaVersion 1 and a 'plugins' list of folders"
+
+  while IFS= read -r folder; do
+    path=$(realpath -e -- "$repo/$folder" 2>/dev/null) || path=""
+    [[ $folder != /* && -d $path && $path == "$repo"/* ]] ||
+      fail "plugins.json: '$folder' is not a folder inside the repo"
+    plugin_id=$(jq -r '.id // empty' "$path/manifest.json" 2>/dev/null) || plugin_id=""
+    [[ $plugin_id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+      fail "plugins.json: '$folder' has no manifest.json with a valid id"
+    printf '%s %s\n' "$plugin_id" "${path#"$repo"/}"
+  done < <(jq -r '.plugins[]' "$repo/plugins.json")
+}
+
+# Sets $plugin itself: in a command substitution interactive() would see no terminal.
+choose_collection_plugin() {
+  local ids="$1"
+
+  if [[ $ids != *$'\n'* ]]; then
+    plugin="$ids"
+  elif interactive && (( ! ASSUME_YES )); then
+    plugin=$(gum choose --header="$url" <<<"$ids") && [[ -n $plugin ]] || discard "cancelled"
+  else
+    discard "this repo has several plugins; pick one with --plugin: ${ids//$'\n'/, }"
+  fi
+}
+
 url=""
+plugin=""
 enable_after=""
 
 while (( $# > 0 )); do
@@ -68,6 +110,11 @@ while (( $# > 0 )); do
   --enable)
     enable_after=true
     shift
+    ;;
+  --plugin)
+    [[ -n ${2:-} ]] || fail "$1 requires a value"
+    plugin="$2"
+    shift 2
     ;;
   --section | --index | --before | --after)
     # A placement is where to enable the plugin, so it implies --enable; the
@@ -91,7 +138,7 @@ while (( $# > 0 )); do
     shift
     ;;
   -h | --help)
-    echo "Usage: omarchy plugin add [git-url] [--enable] [--section <section>] [--index <n>] [--before|--after <widget-id>] [--yes]"
+    echo "Usage: omarchy plugin add [git-url] [--plugin <id>] [--enable] [--section <section>] [--index <n>] [--before|--after <widget-id>] [--yes]"
     exit 0
     ;;
   -*)
@@ -139,17 +186,37 @@ mkdir -p "$PLUGINS_DIR"
 
 stage="$PLUGINS_DIR/.add.tmp.$$"
 rm -rf "$stage"
-if ! git clone -- "$url" "$stage"; then
+
+# Plugins from a multi-plugin repo link into one shared checkout, hidden so the shell does not scan it.
+checkout=".repos/$(basename "$url" .git | tr -cd 'A-Za-z0-9_-')-$(sha256sum <<<"$url" | head -c 12)"
+repo="$stage"
+folder=""
+
+if [[ -n $(find "$PLUGINS_DIR" -mindepth 1 -maxdepth 1 -type l -lname "$checkout/*" -print -quit) ]]; then
+  repo="$PLUGINS_DIR/$checkout"
+elif ! git clone -- "$url" "$stage"; then
   rm -rf "$stage"
   fail "failed to clone $url"
 fi
 
-if ! omarchy-plugin-validate "$stage"; then
+if [[ $repo != "$stage" || (-f $repo/plugins.json && ! -f $repo/manifest.json) ]]; then
+  listed=$(collection_plugins "$repo") || discard "refusing to add: invalid plugins.json"
+  [[ -n $plugin ]] || choose_collection_plugin "$(cut -d ' ' -f 1 <<<"$listed")"
+  folder=$(awk -v id="$plugin" '$1 == id { sub(/^[^ ]+ /, ""); print; exit }' <<<"$listed")
+  if [[ -z $folder && $repo != "$stage" ]]; then
+    fail "'$plugin' is not in the installed checkout; if the repo added it since, run omarchy plugin update first"
+  elif [[ -z $folder ]]; then
+    discard "'$plugin' is not one of this repo's plugins"
+  fi
+fi
+
+if ! omarchy-plugin-validate "$repo${folder:+/$folder}"; then
   rm -rf "$stage"
   fail "refusing to add: validation failed"
 fi
 
-id=$(jq -r '.id' "$stage/manifest.json")
+id=$(jq -r '.id' "$repo${folder:+/$folder}/manifest.json")
+[[ -z $plugin || $plugin == "$id" ]] || discard "this repo holds '$id', not '$plugin'"
 existing_manifest=$(plugin_id_manifest "$id") || {
   rm -rf "$stage"
   fail "could not inspect installed plugin ids"
@@ -165,7 +232,16 @@ if [[ -e $target || -L $target ]]; then
   fail "plugin '$id' is already installed; update it with: omarchy plugin update $id"
 fi
 
-mv "$stage" "$target"
+if [[ -n $folder ]]; then
+  if [[ $repo == "$stage" ]]; then
+    mkdir -p "$PLUGINS_DIR/.repos"
+    rm -rf "${PLUGINS_DIR:?}/${checkout:?}"
+    mv "$stage" "$PLUGINS_DIR/$checkout"
+  fi
+  ln -s "$checkout/$folder" "$target"
+else
+  mv "$stage" "$target"
+fi
 echo "Added $id into $target"
 
 omarchy-shell shell rescanPlugins >/dev/null
